@@ -24047,7 +24047,7 @@ public enum MoqProtocolKind: Equatable, Hashable {
      */
     case controlTimeout
     /**
-     * A group could not make room for a write, even by shedding its front, and was aborted.
+     * A peer aborted a group it could not make room for.
      */
     case groupTooLarge
     /**

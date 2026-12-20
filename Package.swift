@@ -2,7 +2,7 @@
 // Released manifest for the raw UniFFI bindings package at moq-dev/moq-swift-ffi.
 // The source-of-truth template lives at swift/ffi/Package.swift.template in
 // moq-dev/moq; sh/swift/package-ffi.sh substitutes the xcframework URL and
-// SHA-256 (https://github.com/moq-dev/moq/releases/download/moq-ffi-v0.22.4/MoqFFI.xcframework.zip / 91b74fc61901c5cefe372495ca296f129c4660744748ba60b2e29a5e87de471e) at release time.
+// SHA-256 (https://github.com/moq-dev/moq/releases/download/moq-ffi-v0.22.5/MoqFFI.xcframework.zip / 4186874ca67651c7822b7702168d23d807458d11415d293370abdc03cd320bc3) at release time.
 //
 // Lockstep with the moq-ffi Rust crate: each moq-ffi-v* tag publishes a matching
 // bare-semver tag here. Most callers want the ergonomic `Moq` wrapper at
@@ -25,8 +25,10 @@ let package = Package(
                 // declare, so an external linker has to name them. Mirrors
                 // rs/libmoq/native-libs/apple.txt, which solves the same problem for
                 // C consumers of libmoq. These cover moq-video / moq-audio: hardware
-                // H.264/H.265 encode and decode on macOS and iOS, plus capture on macOS
-                // only (AVFoundation, CoreGraphics, ScreenCaptureKit).
+                // H.264/H.265 encode and decode and audio decode (AudioToolbox) on macOS
+                // and iOS, plus capture on macOS only (AVFoundation, CoreGraphics,
+                // ScreenCaptureKit).
+                .linkedFramework("AudioToolbox", .when(platforms: [.macOS, .iOS])),
                 .linkedFramework("AVFoundation", .when(platforms: [.macOS])),
                 .linkedFramework("CoreGraphics", .when(platforms: [.macOS])),
                 .linkedFramework("CoreMedia", .when(platforms: [.macOS, .iOS])),
@@ -44,8 +46,8 @@ let package = Package(
         ),
         .binaryTarget(
             name: "MoqFFIBinary",
-            url: "https://github.com/moq-dev/moq/releases/download/moq-ffi-v0.22.4/MoqFFI.xcframework.zip",
-            checksum: "91b74fc61901c5cefe372495ca296f129c4660744748ba60b2e29a5e87de471e"
+            url: "https://github.com/moq-dev/moq/releases/download/moq-ffi-v0.22.5/MoqFFI.xcframework.zip",
+            checksum: "4186874ca67651c7822b7702168d23d807458d11415d293370abdc03cd320bc3"
         ),
     ]
 )

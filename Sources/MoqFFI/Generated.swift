@@ -1207,6 +1207,12 @@ public protocol MoqAudioConsumerProtocol: AnyObject, Sendable {
     func cancel() 
     
     /**
+     * Delivered PCM channel count after remixing. A native count alone does
+     * not identify speaker positions.
+     */
+    func channels()  -> UInt32
+    
+    /**
      * The playout delay to hold ahead of the playhead: the fixed
      * [`MoqAudioDecoderOutput::delay`]'s min, or with
      * [`MoqAudioDecoderOutput::estimate`] the estimate from every frame read
@@ -1219,9 +1225,15 @@ public protocol MoqAudioConsumerProtocol: AnyObject, Sendable {
     func delay()  -> TimeInterval
     
     /**
-     * The next decoded frame, gap, or encoder end, or `None` once the track ends.
+     * The next decoded frame, gap, or encoder end, or `None` once the track ends. A packet the
+     * codec rejects is dropped (and logged) rather than returned as an error.
      */
     func next() async throws  -> MoqAudioRead?
+    
+    /**
+     * Delivered PCM sample rate in Hz after resampling, resolved at subscribe time.
+     */
+    func sampleRate()  -> UInt32
     
 }
 /**
@@ -1284,7 +1296,7 @@ open class MoqAudioConsumer: MoqAudioConsumerProtocol, @unchecked Sendable {
      * one encoded. The rendition comes from the catalog (see
      * [`MoqMediaCatalogConsumer::next`](crate::media::MoqMediaCatalogConsumer::next));
      * the codec is inferred from it. A codec, layout, or description the decoder cannot open
-     * returns [`MoqError::UnsupportedConfig`], so a player can try another rendition.
+     * returns [`MoqError::UnsupportedConfig`] before requesting the broadcast.
      *
      * A [disabled](crate::media::MoqAudio::enabled) rendition returns [`MoqError::NotFound`]: no
      * frames are coming.
@@ -1323,6 +1335,19 @@ open func cancel()  {try! rustCall() {
 }
     
     /**
+     * Delivered PCM channel count after remixing. A native count alone does
+     * not identify speaker positions.
+     */
+open func channels() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_moq_ffi_fn_method_moqaudioconsumer_channels(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The playout delay to hold ahead of the playhead: the fixed
      * [`MoqAudioDecoderOutput::delay`]'s min, or with
      * [`MoqAudioDecoderOutput::estimate`] the estimate from every frame read
@@ -1342,7 +1367,8 @@ open func delay() -> TimeInterval  {
 }
     
     /**
-     * The next decoded frame, gap, or encoder end, or `None` once the track ends.
+     * The next decoded frame, gap, or encoder end, or `None` once the track ends. A packet the
+     * codec rejects is dropped (and logged) rather than returned as an error.
      */
 open func next()async throws  -> MoqAudioRead?  {
     return
@@ -1358,6 +1384,18 @@ open func next()async throws  -> MoqAudioRead?  {
             liftFunc: FfiConverterOptionTypeMoqAudioRead.lift,
             errorHandler: FfiConverterTypeMoqError_lift
         )
+}
+    
+    /**
+     * Delivered PCM sample rate in Hz after resampling, resolved at subscribe time.
+     */
+open func sampleRate() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_moq_ffi_fn_method_moqaudioconsumer_sample_rate(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
     
 
@@ -1432,6 +1470,11 @@ public protocol MoqAudioEncoderProtocol: AnyObject, Sendable {
     /**
      * Mark the end of input, so `receive` returns every packet the codec still holds,
      * without padding or closing the encoder.
+     *
+     * Since nothing is padded, the input the codec's lookahead still holds never comes out:
+     * AAC on AudioToolbox drops the last 2112 samples (44 ms at 48 kHz) and primes again from
+     * the next frame. Media Foundation's AAC, Opus, and PCM drop nothing. End a stream with
+     * `finish` instead.
      */
     func flush() async throws 
     
@@ -1519,6 +1562,13 @@ open class MoqAudioEncoder: MoqAudioEncoderProtocol, @unchecked Sendable {
     /**
      * Open a codec-only encoder from codec-side output settings.
      *
+     * AAC from a platform encoder starts with its priming, which the AudioSpecificConfig
+     * cannot declare: 2112 samples on AudioToolbox (macOS and iOS) and none on Media
+     * Foundation (Windows). Stamp packet `n` at `origin + n * 1024 - priming` samples, as the
+     * audio producer does, or the audio decodes that much late. The producer picks an origin at
+     * least the priming past zero and past the previous stream's end, so no packet stamps
+     * negative or overlaps it.
+     *
      * Async and named `open` to match [`MoqVideoEncoder::open`](crate::video::MoqVideoEncoder::open).
      */
 public static func `open`(output: MoqAudioEncoderOutput)async throws  -> MoqAudioEncoder  {
@@ -1579,6 +1629,11 @@ open func finish(pcm: [Float])async throws  -> MoqAudioEncoderFinished  {
     /**
      * Mark the end of input, so `receive` returns every packet the codec still holds,
      * without padding or closing the encoder.
+     *
+     * Since nothing is padded, the input the codec's lookahead still holds never comes out:
+     * AAC on AudioToolbox drops the last 2112 samples (44 ms at 48 kHz) and primes again from
+     * the next frame. Media Foundation's AAC, Opus, and PCM drop nothing. End a stream with
+     * `finish` instead.
      */
 open func flush()async throws   {
     return
@@ -4326,8 +4381,8 @@ open class MoqCongestionControl: MoqCongestionControlProtocol, @unchecked Sendab
 
     
     /**
-     * BBR v3, the default: keeps queues short and the send rate steady enough for an encoder
-     * to track.
+     * BBR v3 without KBR's step-down: keeps queues short and the send rate steady enough for
+     * an encoder to track.
      */
 public static func bbr() -> MoqCongestionControl  {
     return try!  FfiConverterTypeMoqCongestionControl_lift(try! rustCall() {
@@ -4344,6 +4399,18 @@ public static func cubic() -> MoqCongestionControl  {
     return try!  FfiConverterTypeMoqCongestionControl_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_moq_ffi_fn_constructor_moqcongestioncontrol_cubic(uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * KBR, the default: BBR v3 that also steps down when a lossless capacity drop builds a
+     * queue, read from the round trip time.
+     */
+public static func kbr() -> MoqCongestionControl  {
+    return try!  FfiConverterTypeMoqCongestionControl_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_moq_ffi_fn_constructor_moqcongestioncontrol_kbr(uniffiCallStatus
     )
 })
 }
@@ -5676,7 +5743,9 @@ public protocol MoqFillProtocol: AnyObject, Sendable {
     
     /**
      * Insert group `start` and return a producer for filling it. The first group starts
-     * at [`start`](Self::start)'s frame, so its frames keep their indices. On a timed track,
+     * at [`start`](Self::start)'s frame, so its frames keep their indices. A key from the
+     * [`floor`](Self::floor) up to the start's answers the start with that group, from its
+     * first frame. On a timed track,
      * frame 0 must be stamped at `start`, the group's name, or its write fails.
      */
     func accept(start: UInt64) throws  -> MoqGroupProducer
@@ -5697,6 +5766,20 @@ public protocol MoqFillProtocol: AnyObject, Sendable {
      * The exclusive end group.
      */
     func end()  -> UInt64
+    
+    /**
+     * The oldest group the first group may start at: [`start`](Self::start)'s, unless that is a
+     * reader's time start no cached group places. Then the first group is the one containing
+     * that time, the newest starting at or before it, from the floor up. A handler knowing its
+     * groups only by key serves the start's key as any other; one that can tell which group
+     * holds the time, as from an index, may [`accept`](Self::accept) that group instead, or
+     * [`drop_groups`](Self::drop_groups) the start's key when none from the floor does. A drop
+     * starts the reader at the group just below the floor, at its end once that group ended
+     * whole at or before the time, or past the time when the floor is 0. Readers still want
+     * the start's key, not the group answering it, so watch [`is_wanted`](Self::is_wanted) and
+     * [`unwanted`](Self::unwanted) on the start's key while serving that group.
+     */
+    func floor()  -> UInt64
     
     /**
      * Whether a reader still waits for group `start` from this fill: false once every
@@ -5810,7 +5893,9 @@ open class MoqFill: MoqFillProtocol, @unchecked Sendable {
     
     /**
      * Insert group `start` and return a producer for filling it. The first group starts
-     * at [`start`](Self::start)'s frame, so its frames keep their indices. On a timed track,
+     * at [`start`](Self::start)'s frame, so its frames keep their indices. A key from the
+     * [`floor`](Self::floor) up to the start's answers the start with that group, from its
+     * first frame. On a timed track,
      * frame 0 must be stamped at `start`, the group's name, or its write fails.
      */
 open func accept(start: UInt64)throws  -> MoqGroupProducer  {
@@ -5856,6 +5941,27 @@ open func end() -> UInt64  {
     return try!  FfiConverterUInt64.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_moq_ffi_fn_method_moqfill_end(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The oldest group the first group may start at: [`start`](Self::start)'s, unless that is a
+     * reader's time start no cached group places. Then the first group is the one containing
+     * that time, the newest starting at or before it, from the floor up. A handler knowing its
+     * groups only by key serves the start's key as any other; one that can tell which group
+     * holds the time, as from an index, may [`accept`](Self::accept) that group instead, or
+     * [`drop_groups`](Self::drop_groups) the start's key when none from the floor does. A drop
+     * starts the reader at the group just below the floor, at its end once that group ended
+     * whole at or before the time, or past the time when the floor is 0. Readers still want
+     * the start's key, not the group answering it, so watch [`is_wanted`](Self::is_wanted) and
+     * [`unwanted`](Self::unwanted) on the start's key while serving that group.
+     */
+open func floor() -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_moq_ffi_fn_method_moqfill_floor(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -6221,6 +6327,11 @@ public protocol MoqGrantConsumerProtocol: AnyObject, Sendable {
      */
     func grant()  -> MoqGrant?
     
+    /**
+     * Read the current grant and use it as the baseline for the next change.
+     */
+    func read()  -> MoqGrant?
+    
 }
 /**
  * Follows the grant a session's peer gave it: the union of every token the session
@@ -6324,6 +6435,18 @@ open func grant() -> MoqGrant?  {
     return try!  FfiConverterOptionTypeMoqGrant.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_moq_ffi_fn_method_moqgrantconsumer_grant(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Read the current grant and use it as the baseline for the next change.
+     */
+open func read() -> MoqGrant?  {
+    return try!  FfiConverterOptionTypeMoqGrant.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_moq_ffi_fn_method_moqgrantconsumer_read(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -8539,10 +8662,8 @@ public protocol MoqMediaCatalogProducerProtocol: AnyObject, Sendable {
      * Set an application catalog section from JSON, refusing reserved section names.
      *
      * `json` is any JSON document. Errors with [`MoqError::Json`] if it doesn't parse, or with
-     * the reserved-section error if `name` is a HANG root (`video`, `audio`, `sync`, `text`, `json`,
-     * `binary`, `stats`, `echo`, `include`, or the retired `archive`, `clock`, `media`,
-     * and `timeline`) or an MSF root (`version`, `generatedAt`, `isComplete`, `tracks`, or
-     * `initDataList`).
+     * the reserved-section error if `name` is a reserved Hang or MSF root name,
+     * including retired sections.
      */
     func setSection(name: String, json: String) throws 
     
@@ -8665,10 +8786,8 @@ open func removeSection(name: String)throws   {try rustCallWithError(FfiConverte
      * Set an application catalog section from JSON, refusing reserved section names.
      *
      * `json` is any JSON document. Errors with [`MoqError::Json`] if it doesn't parse, or with
-     * the reserved-section error if `name` is a HANG root (`video`, `audio`, `sync`, `text`, `json`,
-     * `binary`, `stats`, `echo`, `include`, or the retired `archive`, `clock`, `media`,
-     * and `timeline`) or an MSF root (`version`, `generatedAt`, `isComplete`, `tracks`, or
-     * `initDataList`).
+     * the reserved-section error if `name` is a reserved Hang or MSF root name,
+     * including retired sections.
      */
 open func setSection(name: String, json: String)throws   {try rustCallWithError(FfiConverterTypeMoqError_lift) {
         uniffiCallStatus in
@@ -10395,7 +10514,8 @@ public protocol MoqOriginConsumerProtocol: AnyObject, Sendable {
     func follow(path: String, identity: MoqIdentity?) throws  -> MoqFollowing
     
     /**
-     * Request the broadcast at `path`, resolving one publisher identity as soon as it can be served.
+     * Request the broadcast at `path`, resolving one publisher identity.
+     * Unless pinned, the request waits for covering sessions' initial announcements.
      *
      * Resolves through the best announced route covering the path: an announced broadcast
      * on this origin, a route a session announced (served on demand by that session), or a
@@ -10497,7 +10617,8 @@ open func follow(path: String, identity: MoqIdentity? = nil)throws  -> MoqFollow
 }
     
     /**
-     * Request the broadcast at `path`, resolving one publisher identity as soon as it can be served.
+     * Request the broadcast at `path`, resolving one publisher identity.
+     * Unless pinned, the request waits for covering sessions' initial announcements.
      *
      * Resolves through the best announced route covering the path: an announced broadcast
      * on this origin, a route a session announced (served on demand by that session), or a
@@ -11298,8 +11419,9 @@ public protocol MoqReservationProtocol: AnyObject, Sendable {
      * This reservation's slice right now, in bits per second.
      *
      * `None` means no estimate: hold the current rate. `Some(0)` is a real zero
-     * rate. While nothing subscribes to the track, this is the slice it would get
-     * back, without claiming it from the others. `None` too once a producer that
+     * rate. While nothing subscribes to the track (on a session's allocator, nothing
+     * through its own connection), this is the slice it would get back, without
+     * claiming it from the others. `None` too once a producer that
      * owns this claim releases it.
      */
     func rate()  -> UInt64?
@@ -11388,8 +11510,9 @@ open func cancel()  {try! rustCall() {
      * This reservation's slice right now, in bits per second.
      *
      * `None` means no estimate: hold the current rate. `Some(0)` is a real zero
-     * rate. While nothing subscribes to the track, this is the slice it would get
-     * back, without claiming it from the others. `None` too once a producer that
+     * rate. While nothing subscribes to the track (on a session's allocator, nothing
+     * through its own connection), this is the slice it would get back, without
+     * claiming it from the others. `None` too once a producer that
      * owns this claim releases it.
      */
 open func rate() -> UInt64?  {
@@ -12018,6 +12141,22 @@ public protocol MoqSessionProtocol: AnyObject, Sendable {
     func consume()  -> MoqOriginConsumer
     
     /**
+     * Consume a named broadcast directly over this session without waiting for prior
+     * announcements or discovery.
+     *
+     * Track subscriptions, fetches, datagrams, and track listings opened on the returned
+     * consumer go directly to the peer even when the peer sent no `PUBLISH_NAMESPACE` or
+     * `ANNOUNCE` and refuses `SUBSCRIBE_NAMESPACE`.
+     *
+     * The consumer resolves only renditions in this broadcast. Consume sibling broadcasts
+     * separately. The consumer ends with the current session, so call again after reconnecting.
+     *
+     * Fails with `Closed` while a reconnecting client session has no live connection, and
+     * with the recorded close error (such as `Protocol`) once an accepted session has ended.
+     */
+    func consumeBroadcast(path: String) throws  -> MoqBroadcastConsumer
+    
+    /**
      * Present a request token on this session, for a route or claim to carry with
      * `set_auth`.
      *
@@ -12235,6 +12374,30 @@ open func consume() -> MoqOriginConsumer  {
         uniffiCallStatus in
     uniffi_moq_ffi_fn_method_moqsession_consume(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Consume a named broadcast directly over this session without waiting for prior
+     * announcements or discovery.
+     *
+     * Track subscriptions, fetches, datagrams, and track listings opened on the returned
+     * consumer go directly to the peer even when the peer sent no `PUBLISH_NAMESPACE` or
+     * `ANNOUNCE` and refuses `SUBSCRIBE_NAMESPACE`.
+     *
+     * The consumer resolves only renditions in this broadcast. Consume sibling broadcasts
+     * separately. The consumer ends with the current session, so call again after reconnecting.
+     *
+     * Fails with `Closed` while a reconnecting client session has no live connection, and
+     * with the recorded close error (such as `Protocol`) once an accepted session has ended.
+     */
+open func consumeBroadcast(path: String)throws  -> MoqBroadcastConsumer  {
+    return try  FfiConverterTypeMoqBroadcastConsumer_lift(try rustCallWithError(FfiConverterTypeMoqError_lift) {
+        uniffiCallStatus in
+    uniffi_moq_ffi_fn_method_moqsession_consume_broadcast(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),uniffiCallStatus
     )
 })
 }
@@ -12458,6 +12621,194 @@ public func FfiConverterTypeMoqSession_lower(_ value: MoqSession) -> UInt64 {
 
 
 /**
+ * Follows one token past its first answer, including revocations and reconnects.
+ */
+public protocol MoqTokenWatchProtocol: AnyObject, Sendable {
+    
+    /**
+     * Cancel all current and future waits without withdrawing the token.
+     */
+    func cancel() 
+    
+    /**
+     * Wait for the status to differ from the one this last returned, or held when it was made.
+     * A refusal is a status. The wait errors when the connection ends or the watch is cancelled.
+     */
+    func changed() async throws  -> MoqTokenStatus
+    
+    /**
+     * Read the current status and use it as the baseline for the next change.
+     */
+    func read()  -> MoqTokenStatus
+    
+    /**
+     * Read the current status without consuming a change, even after cancellation.
+     */
+    func status()  -> MoqTokenStatus
+    
+}
+/**
+ * Follows one token past its first answer, including revocations and reconnects.
+ */
+open class MoqTokenWatch: MoqTokenWatchProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_moq_ffi_fn_clone_moqtokenwatch(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_moq_ffi_fn_free_moqtokenwatch(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Cancel all current and future waits without withdrawing the token.
+     */
+open func cancel()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_moq_ffi_fn_method_moqtokenwatch_cancel(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Wait for the status to differ from the one this last returned, or held when it was made.
+     * A refusal is a status. The wait errors when the connection ends or the watch is cancelled.
+     */
+open func changed()async throws  -> MoqTokenStatus  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_moq_ffi_fn_method_moqtokenwatch_changed(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_moq_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_moq_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_moq_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeMoqTokenStatus_lift,
+            errorHandler: FfiConverterTypeMoqError_lift
+        )
+}
+    
+    /**
+     * Read the current status and use it as the baseline for the next change.
+     */
+open func read() -> MoqTokenStatus  {
+    return try!  FfiConverterTypeMoqTokenStatus_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_moq_ffi_fn_method_moqtokenwatch_read(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Read the current status without consuming a change, even after cancellation.
+     */
+open func status() -> MoqTokenStatus  {
+    return try!  FfiConverterTypeMoqTokenStatus_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_moq_ffi_fn_method_moqtokenwatch_status(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMoqTokenWatch: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = MoqTokenWatch
+
+    public static func lift(_ handle: UInt64) throws -> MoqTokenWatch {
+        return MoqTokenWatch(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: MoqTokenWatch) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MoqTokenWatch {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: MoqTokenWatch, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMoqTokenWatch_lift(_ handle: UInt64) throws -> MoqTokenWatch {
+    return try FfiConverterTypeMoqTokenWatch.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMoqTokenWatch_lower(_ value: MoqTokenWatch) -> UInt64 {
+    return FfiConverterTypeMoqTokenWatch.lower(value)
+}
+
+
+
+
+
+
+/**
  * The credentials a native client session presents, replaceable while it runs.
  *
  * Returned by [`MoqSession::tokens`], seeded from [`MoqClientConfig::tokens`].
@@ -12467,6 +12818,9 @@ public protocol MoqTokensProtocol: AnyObject, Sendable {
     /**
      * Wait for the peer's first verdict on the tokens the last [`set`](Self::set) newly
      * presented: `Ok` once each is granted, in band or as a later dial's connection credential.
+     *
+     * A moq-transport request can succeed under the previous grant, so a replacement may
+     * wait until the next dial.
      *
      * A token the set kept counts only once refused, and nothing is re-checked after the
      * answer. The peer's refusal is a [`MoqError::Protocol`] carrying its code,
@@ -12484,6 +12838,12 @@ public protocol MoqTokensProtocol: AnyObject, Sendable {
      * token once its replacements are answered, even when one is refused.
      */
     func set(tokens: [String]) throws 
+    
+    /**
+     * Follow one token without presenting it. An unconfigured token stays pending unless
+     * it was dialed or its grant is still held. An empty token errors with `Config`.
+     */
+    func watch(token: String) throws  -> MoqTokenWatch
     
 }
 /**
@@ -12548,6 +12908,9 @@ open class MoqTokens: MoqTokensProtocol, @unchecked Sendable {
      * Wait for the peer's first verdict on the tokens the last [`set`](Self::set) newly
      * presented: `Ok` once each is granted, in band or as a later dial's connection credential.
      *
+     * A moq-transport request can succeed under the previous grant, so a replacement may
+     * wait until the next dial.
+     *
      * A token the set kept counts only once refused, and nothing is re-checked after the
      * answer. The peer's refusal is a [`MoqError::Protocol`] carrying its code,
      * [`MoqError::Unsupported`] when the session cannot carry an in-band token, and the
@@ -12584,6 +12947,20 @@ open func set(tokens: [String])throws   {try rustCallWithError(FfiConverterTypeM
         FfiConverterSequenceString.lower(tokens),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Follow one token without presenting it. An unconfigured token stays pending unless
+     * it was dialed or its grant is still held. An empty token errors with `Config`.
+     */
+open func watch(token: String)throws  -> MoqTokenWatch  {
+    return try  FfiConverterTypeMoqTokenWatch_lift(try rustCallWithError(FfiConverterTypeMoqError_lift) {
+        uniffiCallStatus in
+    uniffi_moq_ffi_fn_method_moqtokens_watch(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(token),uniffiCallStatus
+    )
+})
 }
     
 
@@ -12707,7 +13084,8 @@ public protocol MoqTrackConsumerProtocol: AnyObject, Sendable {
      * withdraws its request. It returns at once when there is nothing to send: a track that
      * does not refresh, a ratio the newest group is under, a track with no group yet, or a
      * request already sent. It also returns when a newer group lands first. The new group
-     * arrives through the normal reads, such as [`Self::next_group`].
+     * arrives through the normal reads, such as [`Self::next_group`]. Errors with
+     * [`MoqError::Cancelled`] after [`Self::cancel`].
      */
     func refresh() async throws 
     
@@ -12719,7 +13097,7 @@ public protocol MoqTrackConsumerProtocol: AnyObject, Sendable {
      *
      * Silently ignored if the track already ended; the update is meaningless at
      * that point. Errors on a range time the track can't serve, leaving the
-     * preferences as they were.
+     * preferences as they were, and with [`MoqError::Cancelled`] after [`Self::cancel`].
      */
     func update(subscription: MoqSubscription) throws 
     
@@ -12901,7 +13279,8 @@ open func recvGroup()async throws  -> MoqGroupConsumer?  {
      * withdraws its request. It returns at once when there is nothing to send: a track that
      * does not refresh, a ratio the newest group is under, a track with no group yet, or a
      * request already sent. It also returns when a newer group lands first. The new group
-     * arrives through the normal reads, such as [`Self::next_group`].
+     * arrives through the normal reads, such as [`Self::next_group`]. Errors with
+     * [`MoqError::Cancelled`] after [`Self::cancel`].
      */
 open func refresh()async throws   {
     return
@@ -12927,7 +13306,7 @@ open func refresh()async throws   {
      *
      * Silently ignored if the track already ended; the update is meaningless at
      * that point. Errors on a range time the track can't serve, leaving the
-     * preferences as they were.
+     * preferences as they were, and with [`MoqError::Cancelled`] after [`Self::cancel`].
      */
 open func update(subscription: MoqSubscription)throws   {try rustCallWithError(FfiConverterTypeMoqError_lift) {
         uniffiCallStatus in
@@ -13852,11 +14231,11 @@ public protocol MoqTrackRequestsProtocol: AnyObject, Sendable {
      * Cached groups are served without reaching this method. A reader's time start that no
      * cached group places asks for the group starting at that time, as any other.
      *
-     * `None` once the track's last producer closed or dropped, finished or not; the broadcast
-     * holds a finished track for late readers until it closes. This handler doesn't keep the
-     * track open, so a fill loop ends with it. Errors with the abort once the
-     * track is aborted. Once its broadcast closes, it ends with `Cancelled` or `None`, whichever
-     * it sees first. Call `cancel()` to stop serving it sooner.
+     * Returns `None` when the broadcast closes, or when a reader still on the track renews it,
+     * whose next producer's own handler serves it. This handler doesn't keep the track live: once
+     * the track's last producer drops, finished or not, it goes on serving the groups below
+     * where the track ended until then. An abort returns the track's error. Explicit
+     * [cancellation](Self::cancel) returns [`MoqError::Cancelled`].
      */
     func requestedFill() async throws  -> MoqFill?
     
@@ -13987,11 +14366,11 @@ open func dropGroups(start: UInt64, end: UInt64)throws   {try rustCallWithError(
      * Cached groups are served without reaching this method. A reader's time start that no
      * cached group places asks for the group starting at that time, as any other.
      *
-     * `None` once the track's last producer closed or dropped, finished or not; the broadcast
-     * holds a finished track for late readers until it closes. This handler doesn't keep the
-     * track open, so a fill loop ends with it. Errors with the abort once the
-     * track is aborted. Once its broadcast closes, it ends with `Cancelled` or `None`, whichever
-     * it sees first. Call `cancel()` to stop serving it sooner.
+     * Returns `None` when the broadcast closes, or when a reader still on the track renews it,
+     * whose next producer's own handler serves it. This handler doesn't keep the track live: once
+     * the track's last producer drops, finished or not, it goes on serving the groups below
+     * where the track ended until then. An abort returns the track's error. Explicit
+     * [cancellation](Self::cancel) returns [`MoqError::Cancelled`].
      */
 open func requestedFill()async throws  -> MoqFill?  {
     return
@@ -14356,7 +14735,7 @@ open class MoqVideoConsumer: MoqVideoConsumerProtocol, @unchecked Sendable {
      * The rendition comes from the catalog (see
      * [`MoqMediaCatalogConsumer::next`](crate::media::MoqMediaCatalogConsumer::next)); the codec
      * is read from it. A codec or description this build cannot decode, or a stream every
-     * decoder's device refuses, returns [`MoqError::UnsupportedConfig`] before decoding starts.
+     * decoder's device refuses, returns [`MoqError::UnsupportedConfig`] before requesting the broadcast.
      * Also fails with [`MoqError::Unsupported`] when [`surface`](MoqVideoDecoderOutput::surface)
      * is set on a platform or decoder that cannot deliver the surface.
      *
@@ -15470,6 +15849,7 @@ public protocol MoqVideoProducerProtocol: AnyObject, Sendable {
     
     /**
      * A watch-only handle to whether this video track has subscribers.
+     * Wait for demand before writing a finite clip without a lower rendition.
      */
     func demand() throws  -> MoqTrackDemand
     
@@ -15518,7 +15898,8 @@ public protocol MoqVideoProducerProtocol: AnyObject, Sendable {
      * A backend that pipelines publishes an earlier frame's output here, so a
      * call that emits nothing on the wire is normal rather than an error. While a
      * [`lower`](MoqVideoProducerOptions::lower) rung is disabled for lack of
-     * bandwidth, the frame is dropped without encoding.
+     * bandwidth, the frame is dropped without encoding. Without a lower rendition,
+     * unwatched writes drop the frame and close the encoder until the next viewer.
      *
      * Published against a [`MoqAllocator`], the encoder follows the bandwidth grant here,
      * before encoding, so it retunes between frames rather than mid-encode.
@@ -15697,6 +16078,7 @@ open func cut()async throws   {
     
     /**
      * A watch-only handle to whether this video track has subscribers.
+     * Wait for demand before writing a finite clip without a lower rendition.
      */
 open func demand()throws  -> MoqTrackDemand  {
     return try  FfiConverterTypeMoqTrackDemand_lift(try rustCallWithError(FfiConverterTypeMoqError_lift) {
@@ -15787,7 +16169,8 @@ open func setBitrate(bitrate: UInt64)async throws   {
      * A backend that pipelines publishes an earlier frame's output here, so a
      * call that emits nothing on the wire is normal rather than an error. While a
      * [`lower`](MoqVideoProducerOptions::lower) rung is disabled for lack of
-     * bandwidth, the frame is dropped without encoding.
+     * bandwidth, the frame is dropped without encoding. Without a lower rendition,
+     * unwatched writes drop the frame and close the encoder until the next viewer.
      *
      * Published against a [`MoqAllocator`], the encoder follows the bandwidth grant here,
      * before encoding, so it retunes between frames rather than mid-encode.
@@ -16571,7 +16954,7 @@ public struct MoqAudioDecoderOutput {
      * beyond the track's max age is refused. `max` is the congestion-control
      * knob of [`MoqSubscription::delay`](crate::consumer::MoqSubscription::delay):
      * a stalled group more than this far behind a newer one is skipped, with no
-     * buffering added. `None` keeps the moq-mux default of zero for both.
+     * buffering added. `None` leaves `min` unset and sets `max` to zero.
      */
     public var delay: MoqDelay?
     /**
@@ -16580,8 +16963,9 @@ public struct MoqAudioDecoderOutput {
      */
     public var estimate: Bool
     /**
-     * Where to start on a track that already holds groups, or `None` for the oldest. A live
-     * player picks [`Latest`](crate::media::MoqDecodeStart::Latest), which skips the backlog
+     * `None` selects `Oldest`, reaching back by `delay.max` plus audio warmup.
+     * To decode every cached group, pass a delay with both `min` and `max` unset.
+     * A live player picks [`Latest`](crate::media::MoqDecodeStart::Latest), which skips the backlog
      * but reaches back by the playout delay plus the warmup, as far as the max delay and the
      * track's max age keep groups, so a player switching renditions trims at the last media it
      * played.
@@ -16610,15 +16994,16 @@ public struct MoqAudioDecoderOutput {
          * beyond the track's max age is refused. `max` is the congestion-control
          * knob of [`MoqSubscription::delay`](crate::consumer::MoqSubscription::delay):
          * a stalled group more than this far behind a newer one is skipped, with no
-         * buffering added. `None` keeps the moq-mux default of zero for both.
+         * buffering added. `None` leaves `min` unset and sets `max` to zero.
          */delay: MoqDelay? = nil, 
         /**
          * Measure the playout delay from arrival timing, never below `delay.min`.
          * `false` holds exactly `delay.min`.
          */estimate: Bool = true, 
         /**
-         * Where to start on a track that already holds groups, or `None` for the oldest. A live
-         * player picks [`Latest`](crate::media::MoqDecodeStart::Latest), which skips the backlog
+         * `None` selects `Oldest`, reaching back by `delay.max` plus audio warmup.
+         * To decode every cached group, pass a delay with both `min` and `max` unset.
+         * A live player picks [`Latest`](crate::media::MoqDecodeStart::Latest), which skips the backlog
          * but reaches back by the playout delay plus the warmup, as far as the max delay and the
          * track's max age keep groups, so a player switching renditions trims at the last media it
          * played.
@@ -16945,10 +17330,9 @@ public func FfiConverterTypeMoqAudioEncoderOutput_lower(_ value: MoqAudioEncoder
 /**
  * One audio frame: payload bytes plus a presentation timestamp.
  *
- * PCM layout is fixed by the producer / consumer config, so it is
- * **not** carried per-frame. On the producer side `data` is raw PCM
- * in the configured `input_format`; on the consumer side it is raw
- * PCM in the configured `output_format`.
+ * The producer takes PCM in its configured input format. For playback use
+ * the requested sample format with [`MoqAudioConsumer::sample_rate`] and
+ * [`MoqAudioConsumer::channels`], which can differ from the catalog.
  */
 public struct MoqAudioFrame: Equatable, Hashable {
     /**
@@ -17335,7 +17719,7 @@ public func FfiConverterTypeMoqAudioTrackConfig_lower(_ value: MoqAudioTrackConf
  * failed attempt, and caps at `max`.
  * After `timeout` of consecutive failures the connection gives up for good; the window
  * resets whenever a session stays up past 1s. Each null field uses moq-tokio's default:
- * 1s, x2, 5s, and no give-up. Zero means zero: retry at once, or give up at the first
+ * 200ms, x2, 5s, and no give-up. Zero means zero: retry at once, or give up at the first
  * failure.
  */
 public struct MoqBackoff: Equatable, Hashable {
@@ -18392,9 +18776,9 @@ public func FfiConverterTypeMoqDatagramInfo_lower(_ value: MoqDatagramInfo) -> R
  * where it starts, and how late it may fall.
  *
  * [`moq_subscription_defaults`] carries moq-net's default: no `min` and a zero `max`. Uniffi
- * can't default a duration, so Kotlin and Swift name both fields, the Python, Go, and Dart
- * wrappers leave an omitted `min` unstated and default an omitted `max` to zero, and a bare C or
- * C++ record leaves both unset.
+ * can't default a duration, so Kotlin and Swift name both fields, the Python and Go wrappers
+ * leave an omitted `min` unstated and default an omitted `max` to zero, and a bare C or C++
+ * record leaves both unset.
  */
 public struct MoqDelay: Equatable, Hashable {
     /**
@@ -18413,7 +18797,9 @@ public struct MoqDelay: Equatable, Hashable {
      * How far a non-latest group may fall behind the live edge before it is skipped, and how
      * far newer media may run past a missing group before it is given up, or null for no
      * subscriber limit, leaving the publisher's max age alone to bound it. `0` skips immediately;
-     * a larger value tolerates that much reordering. It bounds lateness only, never the start.
+     * a larger value tolerates that much reordering. With no range start and no `min`,
+     * the subscription starts this far behind live, or at the oldest cached group if `max`
+     * is also null.
      *
      * Each live join carries it as its [`Start::Live`](moq_net::track::Start::Live) `max`, and
      * any local buffering, such as [`MoqMediaTrackConsumer`]'s jitter buffer, applies it too. A
@@ -18439,7 +18825,9 @@ public struct MoqDelay: Equatable, Hashable {
          * How far a non-latest group may fall behind the live edge before it is skipped, and how
          * far newer media may run past a missing group before it is given up, or null for no
          * subscriber limit, leaving the publisher's max age alone to bound it. `0` skips immediately;
-         * a larger value tolerates that much reordering. It bounds lateness only, never the start.
+         * a larger value tolerates that much reordering. With no range start and no `min`,
+         * the subscription starts this far behind live, or at the oldest cached group if `max`
+         * is also null.
          *
          * Each live join carries it as its [`Start::Live`](moq_net::track::Start::Live) `max`, and
          * any local buffering, such as [`MoqMediaTrackConsumer`]'s jitter buffer, applies it too. A
@@ -18991,8 +19379,8 @@ public func FfiConverterTypeMoqJsonSnapshotConfig_lower(_ value: MoqJsonSnapshot
  * [`moq_json::snapshot::consumer::Config`].
  *
  * A null config means priority 0 and a zero delay. Uniffi can't default a duration, so Kotlin
- * and Dart name `delay` in a config they build, while the Python, Go, and Swift wrappers default
- * it to zero.
+ * names `delay` in a config it builds, while the Python, Go, and Swift wrappers default it to
+ * zero.
  */
 public struct MoqJsonSnapshotConsumerConfig: Equatable, Hashable {
     /**
@@ -19448,7 +19836,8 @@ public struct MoqMediaTrackConfig: Equatable, Hashable {
      */
     public var rendition: MoqRendition
     /**
-     * Live delivery options, or defaults when absent.
+     * Live delivery options, or defaults when absent. Without explicit ranges, a buffered
+     * media join asks for the oldest group first. Explicit ranges keep their own order.
      */
     public var subscription: MoqSubscription?
 
@@ -19459,7 +19848,8 @@ public struct MoqMediaTrackConfig: Equatable, Hashable {
          * The catalog rendition to subscribe to.
          */rendition: MoqRendition, 
         /**
-         * Live delivery options, or defaults when absent.
+         * Live delivery options, or defaults when absent. Without explicit ranges, a buffered
+         * media join asks for the oldest group first. Explicit ranges keep their own order.
          */subscription: MoqSubscription? = nil) {
         self.rendition = rendition
         self.subscription = subscription
@@ -19783,7 +20173,7 @@ public struct MoqQuicConfig {
      */
     public var mtuDiscovery: Bool?
     /**
-     * The congestion control algorithm, BBR v3 when null.
+     * The congestion control algorithm, KBR when null.
      */
     public var congestionControl: MoqCongestionControl?
     /**
@@ -19824,7 +20214,7 @@ public struct MoqQuicConfig {
          * Path MTU discovery: probes for the largest packet size the path allows.
          */mtuDiscovery: Bool? = nil, 
         /**
-         * The congestion control algorithm, BBR v3 when null.
+         * The congestion control algorithm, KBR when null.
          */congestionControl: MoqCongestionControl? = nil, 
         /**
          * Directory, which must exist, to write qlog traces into.
@@ -20584,6 +20974,8 @@ public struct MoqSubscription: Equatable, Hashable {
      * The spans of the track to deliver, or null for one range with no start, which `delay`
      * places: a live join `delay.min` behind the live edge, or everything `delay.max` still
      * considers fresh when `delay.min` is unstated. An empty list asks for nothing.
+     * With null ranges, media readers request buffered or historical groups oldest first,
+     * including decoder warmup. Live-edge joins and ordinary tracks default to newest first.
      *
      * A request to the publisher, aggregated across every subscriber, and this
      * subscription's read filter: it reads only the groups its own ranges cover.
@@ -20601,6 +20993,8 @@ public struct MoqSubscription: Equatable, Hashable {
          * The spans of the track to deliver, or null for one range with no start, which `delay`
          * places: a live join `delay.min` behind the live edge, or everything `delay.max` still
          * considers fresh when `delay.min` is unstated. An empty list asks for nothing.
+         * With null ranges, media readers request buffered or historical groups oldest first,
+         * including decoder warmup. Live-edge joins and ordinary tracks default to newest first.
          *
          * A request to the publisher, aggregated across every subscriber, and this
          * subscription's read filter: it reads only the groups its own ranges cover.
@@ -20728,12 +21122,81 @@ public func FfiConverterTypeMoqTimestamp_lower(_ value: MoqTimestamp) -> RustBuf
 
 
 /**
+ * One token's verdict and its own grant on the live session.
+ */
+public struct MoqTokenStatus: Equatable, Hashable {
+    /**
+     * The latest answer, which can outlive the session that gave it.
+     */
+    public var verdict: MoqTokenVerdict
+    /**
+     * Absent until granted, while offline, and once the grant ends.
+     */
+    public var grant: MoqGrant?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The latest answer, which can outlive the session that gave it.
+         */verdict: MoqTokenVerdict, 
+        /**
+         * Absent until granted, while offline, and once the grant ends.
+         */grant: MoqGrant?) {
+        self.verdict = verdict
+        self.grant = grant
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MoqTokenStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMoqTokenStatus: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MoqTokenStatus {
+        return
+            try MoqTokenStatus(
+                verdict: FfiConverterTypeMoqTokenVerdict.read(from: &buf), 
+                grant: FfiConverterOptionTypeMoqGrant.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MoqTokenStatus, into buf: inout [UInt8]) {
+        FfiConverterTypeMoqTokenVerdict.write(value.verdict, into: &buf)
+        FfiConverterOptionTypeMoqGrant.write(value.grant, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMoqTokenStatus_lift(_ buf: RustBuffer) throws -> MoqTokenStatus {
+    return try FfiConverterTypeMoqTokenStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMoqTokenStatus_lower(_ value: MoqTokenStatus) -> RustBuffer {
+    return FfiConverterTypeMoqTokenStatus.lower(value)
+}
+
+
+/**
  * Publisher-side track properties, mirroring [`moq_net::track::Info`].
  *
  * Construct with the fields you care about; the rest use raw-track defaults
  * (priority 0, untimed, uncompressed). A null record uses moq-net's zero `max_age` too.
- * Uniffi can't default a duration, so Kotlin and Swift name `max_age`, the Python, Go, and
- * Dart wrappers default an omitted one to zero, and a bare C++ record leaves it unset, as
+ * Uniffi can't default a duration, so Kotlin and Swift name `max_age`, the Python and Go
+ * wrappers default an omitted one to zero, and a bare C++ record leaves it unset, as
  * [`MoqDelay`](crate::consumer::MoqDelay) does.
  */
 public struct MoqTrackInfo {
@@ -21116,8 +21579,7 @@ public struct MoqVideoDecoderOutput: Equatable, Hashable {
      * How far behind the live edge to play: where a cold join starts and when a
      * stalled group is skipped. Same knob as
      * [`MoqAudioDecoderOutput::delay`](crate::audio::MoqAudioDecoderOutput::delay).
-     * `None` keeps the moq-mux default of zero for both (start at the newest group,
-     * skip aggressively).
+     * `None` leaves `min` unset and sets `max` to zero.
      */
     public var delay: MoqDelay?
     /**
@@ -21133,8 +21595,8 @@ public struct MoqVideoDecoderOutput: Equatable, Hashable {
      */
     public var surface: Bool
     /**
-     * Where to start on a track that already holds groups, or `None` for the oldest. Same
-     * knob as [`MoqAudioDecoderOutput::start`](crate::audio::MoqAudioDecoderOutput::start).
+     * `None` selects `Oldest`, reaching back by `delay.max`.
+     * To decode every cached group, pass a delay with both `min` and `max` unset.
      */
     public var start: MoqDecodeStart?
     /**
@@ -21158,8 +21620,7 @@ public struct MoqVideoDecoderOutput: Equatable, Hashable {
          * How far behind the live edge to play: where a cold join starts and when a
          * stalled group is skipped. Same knob as
          * [`MoqAudioDecoderOutput::delay`](crate::audio::MoqAudioDecoderOutput::delay).
-         * `None` keeps the moq-mux default of zero for both (start at the newest group,
-         * skip aggressively).
+         * `None` leaves `min` unset and sets `max` to zero.
          */delay: MoqDelay? = nil, 
         /**
          * Keep each frame in the surface its decoder produced, for
@@ -21173,8 +21634,8 @@ public struct MoqVideoDecoderOutput: Equatable, Hashable {
          * [`MoqError::Unsupported`].
          */surface: Bool = false, 
         /**
-         * Where to start on a track that already holds groups, or `None` for the oldest. Same
-         * knob as [`MoqAudioDecoderOutput::start`](crate::audio::MoqAudioDecoderOutput::start).
+         * `None` selects `Oldest`, reaching back by `delay.max`.
+         * To decode every cached group, pass a delay with both `min` and `max` unset.
          */start: MoqDecodeStart? = nil, 
         /**
          * Which decoder to use. `None` prefers a platform hardware decoder, falling
@@ -22712,8 +23173,9 @@ public func FfiConverterTypeMoqContainer_lower(_ value: MoqContainer) -> RustBuf
 public enum MoqDecodeStart: Equatable, Hashable {
     
     /**
-     * The oldest group the track still holds, decoding everything cached. What a recorder,
-     * an export, or anything reading a finished track wants.
+     * Reach back by the maximum delay (zero by default) plus any audio warmup.
+     * Pass a delay with both `min` and `max` unset
+     * to decode every cached group.
      */
     case oldest
     /**
@@ -22905,7 +23367,7 @@ enum MoqError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
      */
     case Closed
     /**
-     * The producer was dropped without finishing or aborting, so the content is incomplete,
+     * The producer was dropped without finishing, so the content is incomplete,
      * with no cause to report. Asking again may find a producer that serves it.
      */
     case Dropped
@@ -24038,7 +24500,8 @@ public enum MoqProtocolKind: Equatable, Hashable {
      */
     case malformedAuthToken
     /**
-     * The peer cannot support the requested feature, token, or grant. Session only.
+     * The peer cannot support the requested feature, token, or grant. Session 0x30 or
+     * stream 0x30.
      */
     case unsupported
     /**
@@ -24533,6 +24996,107 @@ public func FfiConverterTypeMoqRetry_lift(_ buf: RustBuffer) throws -> MoqRetry 
 #endif
 public func FfiConverterTypeMoqRetry_lower(_ value: MoqRetry) -> RustBuffer {
     return FfiConverterTypeMoqRetry.lower(value)
+}
+
+
+
+/**
+ * The peer's latest answer for one token.
+ */
+
+public enum MoqTokenVerdict: Equatable, Hashable {
+    
+    /**
+     * No answer yet, including while the token is unconfigured.
+     */
+    case pending
+    /**
+     * The peer accepted the token.
+     */
+    case granted
+    /**
+     * The token was refused, revoked, or ended with an error.
+     */
+    case refused(
+        /**
+         * Why the token ended.
+         */error: MoqError
+    )
+    /**
+     * A verdict this version cannot name.
+     */
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension MoqTokenVerdict: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMoqTokenVerdict: FfiConverterRustBuffer {
+    typealias SwiftType = MoqTokenVerdict
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MoqTokenVerdict {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .pending
+        
+        case 2: return .granted
+        
+        case 3: return .refused(error: try FfiConverterTypeMoqError.read(from: &buf)
+        )
+        
+        case 4: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: MoqTokenVerdict, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .pending:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .granted:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .refused(error):
+            writeInt(&buf, Int32(3))
+            FfiConverterTypeMoqError.write(error, into: &buf)
+            
+        
+        case .unknown:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMoqTokenVerdict_lift(_ buf: RustBuffer) throws -> MoqTokenVerdict {
+    return try FfiConverterTypeMoqTokenVerdict.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMoqTokenVerdict_lower(_ value: MoqTokenVerdict) -> RustBuffer {
+    return FfiConverterTypeMoqTokenVerdict.lower(value)
 }
 
 
@@ -26789,10 +27353,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_method_moqaudioconsumer_cancel() != 62285) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_moq_ffi_checksum_method_moqaudioconsumer_channels() != 57680) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_moq_ffi_checksum_method_moqaudioconsumer_delay() != 18211) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_method_moqaudioconsumer_next() != 7650) {
+    if (uniffi_moq_ffi_checksum_method_moqaudioconsumer_next() != 59132) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moq_ffi_checksum_method_moqaudioconsumer_sample_rate() != 49963) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_method_moqaudioencoder_encode() != 37737) {
@@ -26801,7 +27371,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_method_moqaudioencoder_finish() != 46713) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_method_moqaudioencoder_flush() != 4226) {
+    if (uniffi_moq_ffi_checksum_method_moqaudioencoder_flush() != 34951) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_method_moqaudioencoder_frame_size() != 37264) {
@@ -26849,6 +27419,21 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_method_moqgrantconsumer_grant() != 36088) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_moq_ffi_checksum_method_moqgrantconsumer_read() != 2101) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moq_ffi_checksum_method_moqtokenwatch_cancel() != 15061) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moq_ffi_checksum_method_moqtokenwatch_changed() != 51902) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moq_ffi_checksum_method_moqtokenwatch_read() != 36606) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moq_ffi_checksum_method_moqtokenwatch_status() != 12516) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_moq_ffi_checksum_method_moqallocator_reserve() != 34785) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -26870,7 +27455,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_method_moqreservation_cancel() != 54274) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_method_moqreservation_rate() != 39253) {
+    if (uniffi_moq_ffi_checksum_method_moqreservation_rate() != 61314) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_method_moqreservation_update() != 47245) {
@@ -26954,10 +27539,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_method_moqtrackconsumer_recv_group() != 11569) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_method_moqtrackconsumer_refresh() != 14090) {
+    if (uniffi_moq_ffi_checksum_method_moqtrackconsumer_refresh() != 6379) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_method_moqtrackconsumer_update() != 423) {
+    if (uniffi_moq_ffi_checksum_method_moqtrackconsumer_update() != 26449) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_method_moqdatagramconsumer_cancel() != 6776) {
@@ -27116,7 +27701,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_method_moqmediacatalogproducer_remove_section() != 36089) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_method_moqmediacatalogproducer_set_section() != 30963) {
+    if (uniffi_moq_ffi_checksum_method_moqmediacatalogproducer_set_section() != 14811) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_method_moqmediacatalogproducer_set_video_properties() != 6577) {
@@ -27230,7 +27815,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_method_moqoriginconsumer_follow() != 7389) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_method_moqoriginconsumer_request() != 22013) {
+    if (uniffi_moq_ffi_checksum_method_moqoriginconsumer_request() != 47631) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_method_moqoriginproducer_claim() != 5226) {
@@ -27290,7 +27875,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_method_moqcompression_name() != 61978) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_method_moqfill_accept() != 59942) {
+    if (uniffi_moq_ffi_checksum_method_moqfill_accept() != 43846) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_method_moqfill_cancel() != 44352) {
@@ -27300,6 +27885,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_method_moqfill_end() != 60940) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moq_ffi_checksum_method_moqfill_floor() != 1878) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_method_moqfill_is_wanted() != 36016) {
@@ -27398,7 +27986,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_method_moqtrackrequests_drop_groups() != 40795) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_method_moqtrackrequests_requested_fill() != 54702) {
+    if (uniffi_moq_ffi_checksum_method_moqtrackrequests_requested_fill() != 52067) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_method_moqtrackrequests_skip_groups() != 64459) {
@@ -27461,6 +28049,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_method_moqsession_consume() != 57909) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_moq_ffi_checksum_method_moqsession_consume_broadcast() != 26035) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_moq_ffi_checksum_method_moqsession_credential() != 33369) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -27491,10 +28082,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_method_moqsession_viewers() != 51586) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_method_moqtokens_answered() != 11571) {
+    if (uniffi_moq_ffi_checksum_method_moqtokens_answered() != 14312) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_method_moqtokens_set() != 52050) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moq_ffi_checksum_method_moqtokens_watch() != 22152) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_method_moqvideocodec_name() != 38541) {
@@ -27545,7 +28139,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_method_moqvideoproducer_cut() != 38068) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_method_moqvideoproducer_demand() != 283) {
+    if (uniffi_moq_ffi_checksum_method_moqvideoproducer_demand() != 40243) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_method_moqvideoproducer_finish() != 64800) {
@@ -27557,7 +28151,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_method_moqvideoproducer_set_bitrate() != 27148) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_method_moqvideoproducer_write() != 14088) {
+    if (uniffi_moq_ffi_checksum_method_moqvideoproducer_write() != 58482) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_constructor_moqaudiocodec_aac() != 62161) {
@@ -27566,10 +28160,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_constructor_moqaudiocodec_opus() != 64803) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_constructor_moqaudioconsumer_subscribe() != 33864) {
+    if (uniffi_moq_ffi_checksum_constructor_moqaudioconsumer_subscribe() != 13446) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_constructor_moqaudioencoder_open() != 28133) {
+    if (uniffi_moq_ffi_checksum_constructor_moqaudioencoder_open() != 52513) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_constructor_moqaudioproducer_new() != 51486) {
@@ -27716,10 +28310,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_constructor_moqclient_new() != 48355) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_constructor_moqcongestioncontrol_bbr() != 31661) {
+    if (uniffi_moq_ffi_checksum_constructor_moqcongestioncontrol_bbr() != 53171) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_constructor_moqcongestioncontrol_cubic() != 37486) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moq_ffi_checksum_constructor_moqcongestioncontrol_kbr() != 5733) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_constructor_moqcongestioncontrol_unlimited() != 45780) {
@@ -27731,7 +28328,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moq_ffi_checksum_constructor_moqvideocodec_h265() != 27465) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_moq_ffi_checksum_constructor_moqvideoconsumer_subscribe() != 17078) {
+    if (uniffi_moq_ffi_checksum_constructor_moqvideoconsumer_subscribe() != 10188) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moq_ffi_checksum_constructor_moqvideoencoder_open() != 43595) {

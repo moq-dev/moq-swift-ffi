@@ -2,7 +2,7 @@
 // Released manifest for the raw UniFFI bindings package at moq-dev/moq-swift-ffi.
 // The source-of-truth template lives at swift/ffi/Package.swift.template in
 // moq-dev/moq; sh/swift/package-ffi.sh substitutes the xcframework URL and
-// SHA-256 (https://github.com/moq-dev/moq/releases/download/moq-ffi-v0.22.6/MoqFFI.xcframework.zip / 735913653bbda3d666891ddb33caf7280f484f80edb01a72f4bf81dac55d8ff1) at release time.
+// SHA-256 (https://github.com/moq-dev/moq/releases/download/moq-ffi-v0.22.7/MoqFFI.xcframework.zip / f6d099ee963f15d6f02c0206958a42f56de7b29a6b3bafbb970a0a09ce726aea) at release time.
 //
 // Lockstep with the moq-ffi Rust crate: each moq-ffi-v* tag publishes a matching
 // bare-semver tag here. Most callers want the ergonomic `Moq` wrapper at
@@ -46,8 +46,8 @@ let package = Package(
         ),
         .binaryTarget(
             name: "MoqFFIBinary",
-            url: "https://github.com/moq-dev/moq/releases/download/moq-ffi-v0.22.6/MoqFFI.xcframework.zip",
-            checksum: "735913653bbda3d666891ddb33caf7280f484f80edb01a72f4bf81dac55d8ff1"
+            url: "https://github.com/moq-dev/moq/releases/download/moq-ffi-v0.22.7/MoqFFI.xcframework.zip",
+            checksum: "f6d099ee963f15d6f02c0206958a42f56de7b29a6b3bafbb970a0a09ce726aea"
         ),
     ]
 )
